@@ -131,27 +131,108 @@ public:
     void componentParentHierarchyChanged (Component& c) override
     {
         if (component.get() == &c)
+        {
+            askAtNextUpdate = true;
             update();
+        }
+    }
+
+    // SineDAW patch (O4: the shadower's polling, SineDAW docs/retirement-plan.md): the
+    // polling stops while the window cannot be seen and starts again as it can.
+    void componentVisibilityChanged (Component& c) override
+    {
+        if (component.get() == &c)
+            pauseOrResumeIfNeeded();
+    }
+
+    void componentMovedOrResized (Component& c, bool, bool) override
+    {
+        if (component.get() == &c)
+            pauseOrResumeIfNeeded();
     }
 
 private:
     //==============================================================================
+    // SineDAW patch (O4: the shadower's polling, SineDAW docs/retirement-plan.md): the watcher
+    // asked whether its window was on the current virtual desktop five times a second for the
+    // window's whole life - a cross-process COM call each time - though a window kept for the
+    // session spends most of it hidden: SineDAW's menu window, its small cards and its preset
+    // browser stay made, clear (alpha 0) and moved off every screen between uses. The timer
+    // now runs only while the window is visible, not minimised and on a display (each change
+    // of these comes as a visibility change or a move); a tick of a window still fully
+    // transparent asks nothing (it may show in place: the next tick after it does asks), and
+    // the first update after the polling starts again always asks, from the message loop
+    // rather than inside the move or visibility change that started it. The answer kept while
+    // paused is the last one, so the shadows show as they did.
+    bool isWorthPolling() const
+    {
+        auto* c = component.get();
+
+        if (c == nullptr || ! isWindows || ! c->isOnDesktop() || ! c->isShowing())
+            return false;
+
+        const auto& displays = Desktop::getInstance().getDisplays().displays;
+
+        if (displays.isEmpty()) // none known: polled, as it was
+            return true;
+
+        const auto bounds = c->getScreenBounds();
+
+        for (const auto& display : displays)
+            if (display.totalArea.intersects (bounds))
+                return true;
+
+        return false;
+    }
+
+    void pauseOrResumeIfNeeded()
+    {
+        const auto worthPolling = isWorthPolling();
+
+        if (worthPolling == isTimerRunning())
+            return;
+
+        if (worthPolling)
+        {
+            askAtNextUpdate = true;
+            startTimer (1);
+        }
+        else
+        {
+            stopTimer();
+        }
+    }
+
     void update()
     {
         bool newHasReasonToHide = false;
 
         if (! component.wasObjectDeleted() && isWindows && component->isOnDesktop())
         {
-            startTimerHz (5);
+            // SineDAW patch (O4): paused, or a clear window's tick - the last answer stands.
+            newHasReasonToHide = hasReasonToHide;
 
-            WeakReference<VirtualDesktopWatcher> weakThis (this);
+            if (isWorthPolling())
+            {
+                startTimerHz (5);
 
-            // During scaling changes this call can trigger a call to HWNDComponentPeer::handleDPIChanging()
-            // which deletes this VirtualDesktopWatcher.
-            newHasReasonToHide = ! detail::WindowingHelpers::isWindowOnCurrentVirtualDesktop (component->getWindowHandle());
+                if (std::exchange (askAtNextUpdate, false) || component->getAlpha() > 0.0f)
+                {
+                    WeakReference<VirtualDesktopWatcher> weakThis (this);
 
-            if (weakThis == nullptr)
-                return;
+                    // During scaling changes this call can trigger a call to HWNDComponentPeer::handleDPIChanging()
+                    // which deletes this VirtualDesktopWatcher.
+                    newHasReasonToHide = ! detail::WindowingHelpers::isWindowOnCurrentVirtualDesktop (component->getWindowHandle());
+
+                    if (weakThis == nullptr)
+                        return;
+                }
+            }
+            else
+            {
+                stopTimer();
+                askAtNextUpdate = true;
+            }
         }
         else
         {
@@ -172,6 +253,7 @@ private:
     WeakReference<Component> component;
     const bool isWindows = (SystemStats::getOperatingSystemType() & SystemStats::Windows) != 0;
     bool hasReasonToHide = false;
+    bool askAtNextUpdate = true; // SineDAW patch (O4): the next update asks, whatever the window's alpha
     std::map<void*, std::function<void()>> listeners;
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (VirtualDesktopWatcher)

@@ -6046,6 +6046,53 @@ public:
 
 JUCE_COMCLASS (JuceVirtualDesktopManager, "aa509086-5ca9-4c25-8f95-589d3c07b48a");
 
+//==============================================================================
+// SineDAW patch (O4: the shadower's polling, SineDAW docs/retirement-plan.md): the one
+// virtual desktop manager isWindowOnCurrentVirtualDesktop asks on the message thread. A
+// DropShadower's VirtualDesktopWatcher asks five times a second for as long as its window
+// shows, and every ask made a manager first (CoCreateInstance, which reaches the shell's
+// process) for a single cross-process call. Made at the first ask, let go if a call fails
+// (the shell restarted: the next ask makes a new one), and released with JUCE's
+// DeletedAtShutdown objects - before the message thread's OleUninitialize. Asks from other
+// threads, or once shutdown has begun, make their own as before.
+class VirtualDesktopManagerCache final : private DeletedAtShutdown
+{
+public:
+    ~VirtualDesktopManagerCache() override
+    {
+        holder() = nullptr;
+        released() = true;
+    }
+
+    /** The message thread's cache, made if needed; nullptr on other threads and once released. */
+    static VirtualDesktopManagerCache* get()
+    {
+        if (released() || ! MessageManager::existsAndIsCurrentThread())
+            return nullptr;
+
+        if (holder() == nullptr)
+            holder() = new VirtualDesktopManagerCache();
+
+        return holder();
+    }
+
+    /** The cache if it has been made and not released, without making it. */
+    static VirtualDesktopManagerCache* getIfMade()
+    {
+        return MessageManager::existsAndIsCurrentThread() ? holder() : nullptr;
+    }
+
+    ComSmartPtr<JuceIVirtualDesktopManager> manager;
+
+private:
+    VirtualDesktopManagerCache() = default;
+
+    static VirtualDesktopManagerCache*& holder()   { static VirtualDesktopManagerCache* instance = nullptr; return instance; }
+    static bool& released()                         { static bool isReleased = false; return isReleased; }
+
+    JUCE_DECLARE_NON_COPYABLE (VirtualDesktopManagerCache)
+};
+
 } // namespace juce
 
 #ifdef __CRT_UUID_DECL
@@ -6058,11 +6105,34 @@ bool juce::detail::WindowingHelpers::isWindowOnCurrentVirtualDesktop (void* x)
     if (x == nullptr)
         return false;
 
+    const auto makeManager = []
+    {
+        ComSmartPtr<JuceIVirtualDesktopManager> made;
+
+        JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE ("-Wlanguage-extension-token")
+        made.CoCreateInstance (__uuidof (JuceVirtualDesktopManager), CLSCTX_ALL);
+        JUCE_END_IGNORE_WARNINGS_GCC_LIKE
+
+        return made;
+    };
+
+    // SineDAW patch (O4: the shadower's polling, SineDAW docs/retirement-plan.md): the message
+    // thread's manager, made once (VirtualDesktopManagerCache). The call below holds its own
+    // reference: a cross-process call from this thread pumps messages, and what they do may
+    // let the cache's go meanwhile.
     ComSmartPtr<JuceIVirtualDesktopManager> manager;
 
-    JUCE_BEGIN_IGNORE_WARNINGS_GCC_LIKE ("-Wlanguage-extension-token")
-    manager.CoCreateInstance (__uuidof (JuceVirtualDesktopManager), CLSCTX_ALL);
-    JUCE_END_IGNORE_WARNINGS_GCC_LIKE
+    if (auto* cache = VirtualDesktopManagerCache::get())
+    {
+        if (cache->manager == nullptr)
+            cache->manager = makeManager();
+
+        manager = cache->manager;
+    }
+    else
+    {
+        manager = makeManager();
+    }
 
     if (manager == nullptr)
         return true;
@@ -6070,7 +6140,13 @@ bool juce::detail::WindowingHelpers::isWindowOnCurrentVirtualDesktop (void* x)
     BOOL current = false;
 
     if (FAILED (manager->IsWindowOnCurrentVirtualDesktop (static_cast<HWND> (x), &current)))
+    {
+        // The shell may have gone (its proxy answers nothing now): the next ask makes a new one.
+        if (auto* cache = VirtualDesktopManagerCache::getIfMade(); cache != nullptr && cache->manager.get() == manager.get())
+            cache->manager = nullptr;
+
         return true;
+    }
 
     return current != false;
 }
