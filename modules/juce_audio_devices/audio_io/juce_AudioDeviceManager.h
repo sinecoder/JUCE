@@ -486,6 +486,16 @@ public:
     int getXRunCount() const noexcept;
 
     //==============================================================================
+    /** SineDAW patch (O3: startup timing, SineDAW docs/retirement-plan.md): when set,
+        the making of the device types and each type's scan, a device's creation, open
+        and start, the pick of default devices and the reopening of the saved MIDI
+        devices report how long they took (what, in milliseconds), so a host can name
+        the costly part of its startup. The host sets it around its startup; while it
+        is empty nothing is timed.
+    */
+    std::function<void (const String& step, double milliseconds)> onStepTimed;
+
+    //==============================================================================
     /** @cond */
     [[deprecated ("Use setMidiInputDeviceEnabled instead.")]]
     void setMidiInputEnabled (const String&, bool);

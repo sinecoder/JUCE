@@ -212,12 +212,42 @@ AudioDeviceManager::~AudioDeviceManager()
 }
 
 //==============================================================================
+// SineDAW patch (O3: startup timing, SineDAW docs/retirement-plan.md): one step
+// timed from here to the end of its scope and handed to onStepTimed; nothing is
+// measured while the hook is empty.
+struct AudioDeviceManagerStepTimer
+{
+    AudioDeviceManagerStepTimer (const std::function<void (const String&, double)>& hookIn, const String& whatIn)
+        : hook (hookIn),
+          what (hookIn != nullptr ? whatIn : String()),
+          start (hookIn != nullptr ? Time::getMillisecondCounterHiRes() : 0.0)
+    {
+    }
+
+    ~AudioDeviceManagerStepTimer()
+    {
+        if (hook != nullptr)
+            hook (what, Time::getMillisecondCounterHiRes() - start);
+    }
+
+    const std::function<void (const String&, double)>& hook;
+    const String what;
+    const double start;
+
+    JUCE_DECLARE_NON_COPYABLE (AudioDeviceManagerStepTimer)
+};
+
+//==============================================================================
 void AudioDeviceManager::createDeviceTypesIfNeeded()
 {
     if (availableDeviceTypes.size() == 0)
     {
         OwnedArray<AudioIODeviceType> types;
-        createAudioDeviceTypes (types);
+
+        {
+            const AudioDeviceManagerStepTimer timer (onStepTimed, "make device types");
+            createAudioDeviceTypes (types);
+        }
 
         for (auto* t : types)
             addAudioDeviceType (std::unique_ptr<AudioIODeviceType> (t));
@@ -225,7 +255,10 @@ void AudioDeviceManager::createDeviceTypesIfNeeded()
         types.clear (false);
 
         for (auto* type : availableDeviceTypes)
+        {
+            const AudioDeviceManagerStepTimer timer (onStepTimed, "scan " + type->getTypeName());
             type->scanForDevices();
+        }
 
         pickCurrentDeviceTypeWithDevices();
     }
@@ -473,7 +506,11 @@ String AudioDeviceManager::initialiseDefault (const String& preferredDefaultDevi
         setup.outputDeviceName = result.output;
     }
 
-    insertDefaultDeviceNames (setup);
+    {
+        const AudioDeviceManagerStepTimer timer (onStepTimed, "pick default devices");
+        insertDefaultDeviceNames (setup);
+    }
+
     return setAudioDeviceSetup (setup, false);
 }
 
@@ -540,7 +577,11 @@ String AudioDeviceManager::initialiseFromXML (const XmlElement& xml,
     const MidiDeviceInfo defaultOutputDeviceInfo (xml.getStringAttribute ("defaultMidiOutput"),
                                                   xml.getStringAttribute ("defaultMidiOutputDevice"));
 
-    openLastRequestedMidiDevices (midiInputs, defaultOutputDeviceInfo);
+    {
+        const AudioDeviceManagerStepTimer timer (onStepTimed, "MIDI devices reopened ("
+                                                                + String (midiInputs.size()) + " saved inputs)");
+        openLastRequestedMidiDevices (midiInputs, defaultOutputDeviceInfo);
+    }
 
     return error;
 }
@@ -701,10 +742,23 @@ void AudioDeviceManager::scanDevicesIfNeeded()
     {
         listNeedsScanning = false;
 
+        // SineDAW patch (O3: startup, SineDAW docs/retirement-plan.md): types made just
+        // now were scanned as they were made (createDeviceTypesIfNeeded), and scanning
+        // them all again at once found the same devices a second time, so each type's
+        // scan ran twice at startup. Types added before the first scan are still
+        // scanned here.
+        const auto typesMadeNow = availableDeviceTypes.isEmpty();
+
         createDeviceTypesIfNeeded();
 
-        for (auto* type : availableDeviceTypes)
-            type->scanForDevices();
+        if (! typesMadeNow)
+        {
+            for (auto* type : availableDeviceTypes)
+            {
+                const AudioDeviceManagerStepTimer timer (onStepTimed, "scan " + type->getTypeName());
+                type->scanForDevices();
+            }
+        }
     }
 }
 
@@ -852,7 +906,11 @@ String AudioDeviceManager::setAudioDeviceSetup (const AudioDeviceSetup& newSetup
                 return "No such device: " + name;
         }
 
-        currentAudioDevice.reset (type->createDevice (newSetup.outputDeviceName, newSetup.inputDeviceName));
+        {
+            const AudioDeviceManagerStepTimer timer (onStepTimed, "create device " + type->getTypeName() + ": "
+                                                                    + newSetup.outputDeviceName + " / " + newSetup.inputDeviceName);
+            currentAudioDevice.reset (type->createDevice (newSetup.outputDeviceName, newSetup.inputDeviceName));
+        }
 
         if (currentAudioDevice == nullptr)
             error = "Can't open the audio device!\n\n"
@@ -886,16 +944,22 @@ String AudioDeviceManager::setAudioDeviceSetup (const AudioDeviceSetup& newSetup
     currentSetup.sampleRate = chooseBestSampleRate (currentSetup.sampleRate);
     currentSetup.bufferSize = chooseBestBufferSize (currentSetup.bufferSize);
 
-    error = currentAudioDevice->open (currentSetup.inputChannels,
-                                      currentSetup.outputChannels,
-                                      currentSetup.sampleRate,
-                                      currentSetup.bufferSize);
+    {
+        const AudioDeviceManagerStepTimer timer (onStepTimed, "open device");
+        error = currentAudioDevice->open (currentSetup.inputChannels,
+                                          currentSetup.outputChannels,
+                                          currentSetup.sampleRate,
+                                          currentSetup.bufferSize);
+    }
 
     if (error.isEmpty())
     {
         currentDeviceType = currentAudioDevice->getTypeName();
 
-        currentAudioDevice->start (callbackHandler->getAudioIODeviceCallback());
+        {
+            const AudioDeviceManagerStepTimer timer (onStepTimed, "start device");
+            currentAudioDevice->start (callbackHandler->getAudioIODeviceCallback());
+        }
 
         error = currentAudioDevice->getLastError();
     }
