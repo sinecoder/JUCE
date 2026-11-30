@@ -483,6 +483,12 @@ public:
         platform->focusGainedWithDirection (type, dir);
     }
 
+    // SineDAW patch: WebBrowserComponent::getNativeWebView.
+    void* getNativeWebView() const
+    {
+        return platform != nullptr ? platform->getNativeWebView() : nullptr;
+    }
+
     struct Platform;
 
 private:
@@ -503,6 +509,9 @@ private:
 
         virtual void focusGainedWithDirection (FocusChangeType, FocusChangeDirection) {}
         virtual void fallbackPaint (Graphics&) {}
+
+        // SineDAW patch: the backend's own view (WebBrowserComponent::getNativeWebView); none by default.
+        virtual void* getNativeWebView() const { return nullptr; }
     };
 
     static void makeFunctionsProviderIfNecessary (std::optional<NativeFunctionsProvider>& provider,
@@ -716,6 +725,11 @@ void WebBrowserComponent::reloadLastURL()
 void WebBrowserComponent::evaluateJavascript (const String& script, EvaluationCallback callback)
 {
     impl->evaluateJavascript (script, std::move (callback));
+}
+
+void* WebBrowserComponent::getNativeWebView() const
+{
+    return impl->getNativeWebView();
 }
 
 void WebBrowserComponent::focusGainedWithDirection (FocusChangeType type,

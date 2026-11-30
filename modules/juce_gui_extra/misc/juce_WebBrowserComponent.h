@@ -591,6 +591,15 @@ public:
     */
     void emitEventIfBrowserIsVisible (const Identifier& eventId, const var& object);
 
+    /** SineDAW patch: the backend's own view, for what this class does not wrap - on Windows the
+        WebView2 ICoreWebView2* (not retained: AddRef it to keep it), whose memory target and
+        TrySuspend / Resume SineDAW uses on pages nobody sees.
+
+        nullptr until the view is made (asynchronously, once the component shows on a peer), after
+        it closes, and on the other platforms. Message thread only; never keep it across a reload.
+    */
+    void* getNativeWebView() const;
+
     //==============================================================================
     /** This callback is called when the browser is about to navigate
         to a new location.

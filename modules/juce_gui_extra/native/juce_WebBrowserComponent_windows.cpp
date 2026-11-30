@@ -497,6 +497,12 @@ public:
             checkWindowAssociation();
     }
 
+    // SineDAW patch: WebBrowserComponent::getNativeWebView - the ICoreWebView2, null until the controller is made.
+    void* getNativeWebView() const override
+    {
+        return webView.get();
+    }
+
     void focusGainedWithDirection (FocusChangeType, FocusChangeDirection direction) override
     {
         if (inMoveFocusRequested)
