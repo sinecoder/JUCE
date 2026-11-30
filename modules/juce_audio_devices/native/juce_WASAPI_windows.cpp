@@ -453,9 +453,27 @@ public:
             if (auto optFormat = findSupportedFormat (tempClient, defaultNumChannels, defaultSampleRate))
                 format = optFormat;
 
+        // SineDAW patch (O3: startup, SineDAW docs/retirement-plan.md): the probes timed, and
+        // the channel probe for exclusive mode only. In a shared mode the stream runs at the
+        // engine's mix format, and IsFormatSupported answers any other channel count with that
+        // format as the nearest one, which tryFormat takes - so the probe could only return the
+        // mix format's channel count, defaultNumChannels. It asked anyway for every count from
+        // the largest named layout down, seven sample formats each, at every rate: a stereo USB
+        // device answered ~70 calls (~8 ms each) for nothing, half a second of the app's start.
+        const auto probeStartMs = Time::getMillisecondCounterHiRes();
         querySupportedBufferSizes (*format, tempClient);
         querySupportedSampleRates (*format, tempClient);
-        maxNumChannels = queryMaxNumChannels (tempClient);
+        const auto ratesProbedMs = Time::getMillisecondCounterHiRes();
+
+        if (isExclusiveMode (deviceMode))
+            maxNumChannels = queryMaxNumChannels (tempClient);
+
+        Logger::writeToLog ("[wasapi] " + String (isExclusiveMode (deviceMode) ? "exclusive" : "shared")
+                              + " device probed: buffer sizes and " + String (rates.size()) + " rate(s) "
+                              + String (ratesProbedMs - probeStartMs, 1) + " ms, "
+                              + String (maxNumChannels) + " channel(s) "
+                              + (isExclusiveMode (deviceMode) ? String (Time::getMillisecondCounterHiRes() - ratesProbedMs, 1) + " ms"
+                                                              : String ("from the mix format")));
     }
 
     virtual ~WASAPIDeviceBase()
