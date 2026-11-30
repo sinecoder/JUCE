@@ -1579,46 +1579,35 @@ private:
     bool hasScanned = false;
 
     //==============================================================================
+    // SineDAW patch (O3: startup, SineDAW docs/retirement-plan.md): the driver's class
+    // key is opened by its name, HKEY_CLASSES_ROOT\CLSID\{id}\InprocServer32, instead of
+    // walking every key under CLSID until one matched - thousands of keys for each
+    // installed driver (7,731 keys and 15 drivers on one machine: 182 ms at each scan).
+    // The result is the same: registry key names match without case, as the walk's
+    // equalsIgnoreCase did, and a class id that cannot be a single key's name (empty,
+    // or holding a backslash, which would open a deeper path) matched no key in the
+    // walk and is refused here.
     static bool checkClassIsOk (const String& classId)
     {
-        HKEY hk = nullptr;
+        if (classId.isEmpty() || classId.containsChar ('\\'))
+            return false;
+
+        const auto keyPath = "CLSID\\" + classId + "\\InprocServer32";
+        HKEY pathKey = nullptr;
         bool ok = false;
 
-        if (RegOpenKey (HKEY_CLASSES_ROOT, _T ("clsid"), &hk) == ERROR_SUCCESS)
+        if (RegOpenKeyEx (HKEY_CLASSES_ROOT, keyPath.toWideCharPointer(), 0, KEY_READ, &pathKey) == ERROR_SUCCESS)
         {
-            int index = 0;
-            TCHAR name[512] = {};
+            TCHAR pathName[1024] = {};
+            DWORD dtype = REG_SZ;
+            DWORD dsize = sizeof (pathName);
 
-            while (RegEnumKey (hk, index++, name, numElementsInArray (name)) == ERROR_SUCCESS)
-            {
-                if (classId.equalsIgnoreCase (name))
-                {
-                    HKEY subKey, pathKey;
+            if (RegQueryValueEx (pathKey, nullptr, nullptr, &dtype, (LPBYTE) pathName, &dsize) == ERROR_SUCCESS)
+                // In older code, this used to check for the existence of the file, but there are situations
+                // where our process doesn't have access to it, but where the driver still loads ok.
+                ok = (pathName[0] != 0);
 
-                    if (RegOpenKeyEx (hk, name, 0, KEY_READ, &subKey) == ERROR_SUCCESS)
-                    {
-                        if (RegOpenKeyEx (subKey, _T ("InprocServer32"), 0, KEY_READ, &pathKey) == ERROR_SUCCESS)
-                        {
-                            TCHAR pathName[1024] = {};
-                            DWORD dtype = REG_SZ;
-                            DWORD dsize = sizeof (pathName);
-
-                            if (RegQueryValueEx (pathKey, nullptr, nullptr, &dtype, (LPBYTE) pathName, &dsize) == ERROR_SUCCESS)
-                                // In older code, this used to check for the existence of the file, but there are situations
-                                // where our process doesn't have access to it, but where the driver still loads ok.
-                                ok = (pathName[0] != 0);
-
-                            RegCloseKey (pathKey);
-                        }
-
-                        RegCloseKey (subKey);
-                    }
-
-                    break;
-                }
-            }
-
-            RegCloseKey (hk);
+            RegCloseKey (pathKey);
         }
 
         return ok;
