@@ -659,9 +659,16 @@ void AudioDeviceManager::insertDefaultDeviceNames (AudioDeviceSetup& setup) cons
 
         std::map<std::pair<Direction, String>, Array<double>> sampleRatesCache;
 
-        const auto getSupportedSampleRates = [&sampleRatesCache, type] (Direction dir, const String& deviceName)
+        // SineDAW patch (O4: the driver switch, SineDAW docs/retirement-plan.md): a type whose
+        // inputs and outputs are one device (ASIO) is asked for a device's rates once, not once
+        // for each direction. Each ask makes a throwaway device, and an ASIO device loads its
+        // driver as it is made (ASIO4ALL takes seconds): checking the default pair loaded the
+        // same driver twice for the same answer, before the real device loaded it a third time.
+        const auto oneDeviceForBoth = ! type->hasSeparateInputsAndOutputs();
+
+        const auto getSupportedSampleRates = [&sampleRatesCache, type, oneDeviceForBoth] (Direction dir, const String& deviceName)
         {
-            const auto key = std::make_pair (dir, deviceName);
+            const auto key = std::make_pair (oneDeviceForBoth ? Direction::out : dir, deviceName);
 
             auto& entry = [&]() -> auto&
             {
@@ -809,19 +816,36 @@ void AudioDeviceManager::setCurrentAudioDeviceType (const String& type, bool tre
         if (availableDeviceTypes.getUnchecked (i)->getTypeName() == type
              && currentDeviceType != type)
         {
-            if (currentAudioDevice != nullptr)
-            {
+            // SineDAW patch (O4: the driver switch, SineDAW docs/retirement-plan.md): the
+            // moment for the OS devices is taken only when the new device would not open
+            // straight away. It was a blind 1.5 s sleep after closing the old device, on the
+            // message thread, at every switch: SineDAW's Audio Settings froze for 1.6 - 7.4 s
+            // with the audio out, the sleep the floor of every one. The old device is closed
+            // (stopped, its thread joined, its streams released) before the new one is made,
+            // as before; should the new one still fail to open (a driver not yet free of the
+            // old one, the DirectSound / ASIO clash the sleep was for), the same moment is
+            // taken then and the defaults picked and opened once more, as the sleep had them.
+            const auto deviceWasOpen = currentAudioDevice != nullptr;
+
+            if (deviceWasOpen)
                 closeAudioDevice();
-                Thread::sleep (1500); // allow a moment for OS devices to sort themselves out, to help
-                                      // avoid things like DirectSound/ASIO clashes
-            }
 
             currentDeviceType = type;
 
-            AudioDeviceSetup s (*lastDeviceTypeConfigs.getUnchecked (i));
-            insertDefaultDeviceNames (s);
+            const auto openNewType = [this, i, treatAsChosenDevice]
+            {
+                AudioDeviceSetup s (*lastDeviceTypeConfigs.getUnchecked (i));
+                insertDefaultDeviceNames (s);
 
-            setAudioDeviceSetup (s, treatAsChosenDevice);
+                return setAudioDeviceSetup (s, treatAsChosenDevice);
+            };
+
+            if (openNewType().isNotEmpty() && deviceWasOpen)
+            {
+                Thread::sleep (1500); // allow a moment for OS devices to sort themselves out, to help
+                                      // avoid things like DirectSound/ASIO clashes
+                openNewType();
+            }
 
             sendChangeMessage();
             break;
